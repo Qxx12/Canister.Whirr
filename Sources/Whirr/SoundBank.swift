@@ -70,6 +70,8 @@ struct DrivePreset {
     /// Stepper-motor actuator: a seek is a fixed-rate train of step impulses
     /// instead of start/stop strikes (measured on a Seagate ST-277N).
     var stepper: Stepper? = nil
+    /// The laptop this drive is heard in when mounted in one (`Mount.laptop`).
+    var laptopCase: Enclosure = .laptopOnDesk
 
     struct Stepper {
         /// Impulse spacing while stepping, then the slowing tail, seconds.

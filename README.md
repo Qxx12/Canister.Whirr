@@ -79,16 +79,19 @@ Settings live in `~/Library/Application Support/Whirr/config.json`; logs in
   attack and a few lightly damped partials for the metallic tail. Longer seeks are
   louder. Gestures are pre-rendered at startup for 8 seek distances with many
   variations; no recordings are bundled.
-- **Drive voices:** `whirr drive` picks one of nine: a 1987 5.25-inch stepper-motor
+- **Drive voices:** `whirr drive` picks one of ten: a 1987 5.25-inch stepper-motor
   drive, a 1993 vintage IDE drive, 2000 and 2005 desktop drives, a booming 2007 drive,
-  the quiet 2010s drive (the default), a 2007 2.5-inch laptop drive, and 10,000 and
-  15,000 rpm server drives. Each voice's resonances and seek timing come from CC0 drive
-  recordings and datasheets. Every voice also has a body: the knock of the drive's cover
-  and casting, which close-miked recordings miss. Its pitch comes from plate physics and
+  the quiet 2010s drive (the default), 2007 and 2010s 2.5-inch laptop drives, and 10,000
+  and 15,000 rpm server drives. The voices' resonances and seek timing come from CC0
+  drive recordings and datasheets, except the 2010s laptop drive: an estimate from a
+  contact-mic recording of a Toshiba MQ01UBD100 by eardeer
+  ([Freesound 401271](https://freesound.org/people/eardeer/sounds/401271/), CC BY 4.0).
+  Every voice but that one also has a body: the knock of the drive's cover and casting,
+  which close-miked recordings miss. Its pitch comes from plate physics and
   its level from a target balance with the click. `whirr mount` sets what surrounds the
   drive separately, and any drive goes in any mounting: bare on a desk, a closed or
-  vented steel tower, or a laptop on a desk. Until one is picked, the 2.5-inch drive
-  sits in a laptop and every other drive sits bare; a picked mounting stays when the
+  vented steel tower, or a laptop on a desk. Until one is picked, the 2.5-inch drives
+  sit in a laptop (a thinner, brighter one for the 2010s drive) and every other drive sits bare; a picked mounting stays when the
   drive changes. Changing either rebuilds the sounds in the background in under half a
   second. See `reports/Realistic HDD sound synthesis.md` and
   `reports/HDD sound presets by drive type.md`.
