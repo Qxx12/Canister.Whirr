@@ -1,7 +1,8 @@
 import Foundation
 
 // The drives a user can pick (`whirr drive`), and the case around them
-// (`whirr mount`). Voices are measured from openly licensed recordings; see
+// (`whirr mount`). Voices are measured from openly licensed recordings,
+// except laptop2010s, which is an estimate; see
 // reports/HDD sound presets by drive type.md for sources.
 
 extension DrivePreset {

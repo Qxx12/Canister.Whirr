@@ -30,7 +30,7 @@ Mounting is a separate axis because the same drive changes character with what i
 | Bare on a desk | `enclosure: nil` plus the drive's own `Thump` | All | All 3.5-inch, 5.25-inch, server and failing presets | Measured: the reference recordings are close-up bare drives |
 | Closed tower | `.tower` (`thump` set to nil, except a stepper's landing knock) | 3.5-inch, 5.25-inch, server, helium; 2.5-inch on an adapter | none | Estimated (physics) |
 | Vented tower | `.towerVented` | Same | none | Estimated |
-| Laptop / laptop on desk | `.laptop` / `.laptopOnDesk` (`thump` set to nil, except a stepper's landing knock) | 2.5-inch only | laptop2007 | Estimated; matches SPCR's finding that 2.5-inch seek noise is structure-borne |
+| Laptop / laptop on desk | `.laptop` / `.laptopOnDesk`, or `.thinLaptopOnDesk` for laptop2010s (`thump` set to nil, except a stepper's landing knock) | 2.5-inch only | laptop2007, laptop2010s | Estimated; matches SPCR's finding that 2.5-inch seek noise is structure-borne |
 | USB portable shell (new) | none | 2.5-inch only | none | Estimated; check against contact-mic recording [401271](https://freesound.org/people/eardeer/sounds/401271/) (CC BY 4.0) |
 
 ## Old drives knock in trains, clack late, or rumble while writing

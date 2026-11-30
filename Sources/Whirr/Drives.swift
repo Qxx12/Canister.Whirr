@@ -52,7 +52,7 @@ struct Drive {
               summary: "faint, very short 2.5-inch ticks",
               formFactor: .twoHalf, preset: .laptop2007),
         Drive(id: "laptop2010s", name: "Laptop (2010s)",
-              summary: "a crisp, dry 2.5-inch tick from a thin laptop",
+              summary: "a crisp, dry 2.5-inch tick",
               formFactor: .twoHalf, preset: .laptop2010s),
         Drive(id: "server10k", name: "Server 10K",
               summary: "a bright, long-ringing 10,000 rpm \"tsing\"",
