@@ -151,6 +151,17 @@ struct Enclosure {
         return e
     }()
 
+    /// A thin 2010s laptop on a desk: the same paths, but far more of the
+    /// drive's top escapes through the seams and keyboard of the slimmer
+    /// body (-3 dB up to 10 kHz, against -16 dB up to 4.5 kHz). Without that
+    /// the tick of a drive living at 5-6 kHz is lost. Tuned by ear.
+    static let thinLaptopOnDesk: Enclosure = {
+        var e = laptopOnDesk
+        e.leakDB = -3
+        e.leakLowPass = 10_000
+        return e
+    }()
+
     /// How much longer a sound gets once it rings inside the case.
     var tail: Double { reverbTime * 1.1 }
 

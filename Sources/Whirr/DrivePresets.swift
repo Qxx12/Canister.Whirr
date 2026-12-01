@@ -1,7 +1,8 @@
 import Foundation
 
 // The drives a user can pick (`whirr drive`), and the case around them
-// (`whirr mount`). Voices are measured from openly licensed recordings; see
+// (`whirr mount`). Voices are measured from openly licensed recordings,
+// except laptop2010s, which is an estimate; see
 // reports/HDD sound presets by drive type.md for sources.
 
 extension DrivePreset {
@@ -121,4 +122,28 @@ extension DrivePreset {
         )
         return p
     }()
+
+    /// 2.5" 5400 rpm drive of the last laptop hard-drive generation. An
+    /// estimate: tick frequencies and levels come from a contact-mic
+    /// recording of a Toshiba MQ01UBD100 (eardeer, Freesound 401271,
+    /// CC BY 4.0), which hears vibration rather than air. Left out are its
+    /// 164-509 Hz knock (the USB shell and desk) and steady 7.4/7.7 kHz
+    /// tones. Its ring could not be fitted, so Q is borrowed from laptop2007;
+    /// timing is typical of 5400 rpm drives. No body layer: chosen by
+    /// ear over versions with more of it; the laptop supplies the low end.
+    static let laptop2010s = DrivePreset(
+        rpm: 5400,
+        trackToTrack: 0.001, average: 0.012, fullStroke: 0.022,
+        settle: 0.001,
+        maxSeekRate: 57,
+        modes: [
+            Mode(hz: 5_117, q: 60, db: 0), Mode(hz: 5_416, q: 65, db: -1.2),
+            Mode(hz: 5_657, q: 65, db: -3.4), Mode(hz: 3_961, q: 55, db: -6.3),
+            Mode(hz: 4_311, q: 60, db: -7.5), Mode(hz: 5_835, q: 65, db: -7.9),
+            Mode(hz: 6_212, q: 70, db: -8.1),
+        ],
+        lowPassHz: 12_000,
+        highPassHz: 120,
+        laptopCase: .thinLaptopOnDesk
+    )
 }

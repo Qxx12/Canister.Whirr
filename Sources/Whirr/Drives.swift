@@ -51,6 +51,9 @@ struct Drive {
         Drive(id: "laptop2007", name: "Laptop (2007)",
               summary: "faint, very short 2.5-inch ticks",
               formFactor: .twoHalf, preset: .laptop2007),
+        Drive(id: "laptop2010s", name: "Laptop (2010s)",
+              summary: "a crisp, dry 2.5-inch tick",
+              formFactor: .twoHalf, preset: .laptop2010s),
         Drive(id: "server10k", name: "Server 10K",
               summary: "a bright, long-ringing 10,000 rpm \"tsing\"",
               formFactor: .threeHalf, preset: .server10k),
@@ -97,7 +100,7 @@ enum Mount: String, CaseIterable {
             p.lowPassHz = min(p.lowPassHz, 9_000)
             p.dropDeskThump()  // the chassis path (Enclosure) carries the case's response
         case .laptop:
-            p.enclosure = .laptopOnDesk
+            p.enclosure = p.laptopCase
             p.dropDeskThump()  // the laptop's chassis and desk paths carry the low end
         }
         return p
