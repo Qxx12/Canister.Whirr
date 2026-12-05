@@ -248,7 +248,6 @@ func showOrSetDrive(_ name: String?) {
 }
 
 func showOrSetMount(_ name: String?) {
-    let options = Mount.allCases.map(\.rawValue).joined(separator: ", ")
     guard let name else {
         print("Mount: \(Config.load().selectedMount.description)")
         return
@@ -259,7 +258,10 @@ func showOrSetMount(_ name: String?) {
         print("Mount: \(config.selectedMount.description)")
         return
     }
-    guard let mount = Mount(rawValue: key) else { fail("mount takes one of: \(options), or default") }
+    guard let mount = Mount(rawValue: key) else {
+        let options = Mount.allCases.map(\.rawValue).joined(separator: ", ")
+        fail("mount takes one of: \(options), or default")
+    }
     let config = updateConfig { $0.mount = mount.rawValue }
     print("Mount: \(config.selectedMount.description)")
 }
