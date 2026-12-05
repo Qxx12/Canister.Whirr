@@ -186,7 +186,7 @@ final class AudioOutput {
     private var mixerGain: Float { volume * Float(Self.fullScaleGain) }
 
     private enum StartError: LocalizedError {
-        case stoppedAfterStart, cancelled, hung
+        case stoppedAfterStart, cancelled, hung, notSpeaker
         case deviceRefused(OSStatus)
 
         var errorDescription: String? {
@@ -194,6 +194,7 @@ final class AudioOutput {
             case .stoppedAfterStart: "engine stopped right after starting"
             case .cancelled: "cancelled"
             case .hung: "the start never finished"
+            case .notSpeaker: "the default output is not the built-in speaker"
             case .deviceRefused(let status): "could not select the speaker (\(status))"
             }
         }
@@ -276,9 +277,6 @@ final class AudioOutput {
     /// the device.
     private func retryIfDue() {
         guard retry == nil, mach_absolute_time() >= retryAt else { return }
-        // The output may have changed without its notification having arrived
-        // yet, so the try is tied to the speaker itself, never the default.
-        guard Self.defaultOutputIsBuiltInSpeaker(), let speaker = Self.defaultOutputDevice() else { return }
         if engine != nil { teardown(on: retryQueue) }
 
         let retry = Retry()
@@ -287,6 +285,11 @@ final class AudioOutput {
         retryQueue.async { [weak self] in
             let result = Result {
                 try retry.checkCancelled()
+                // The output may have changed without its notification having
+                // arrived yet, so the try is tied to the speaker itself, never
+                // the default. Asked here, not on `queue`: CoreAudio may be
+                // what hung, and this queue has a deadline.
+                guard let speaker = Self.builtInSpeakerIfDefault() else { throw StartError.notSpeaker }
                 let (engine, players) = try Self.makeEngine(format: format, voices: voices, gain: gain, device: speaker)
                 do {
                     try Self.startSettling(engine, players, bufferFrames: frames, checkpoint: retry.checkCancelled)
@@ -343,6 +346,10 @@ final class AudioOutput {
             return
         }
         switch result {
+        case .failure(StartError.notSpeaker):
+            // Not a failure of the speaker. The output-change notice is on its
+            // way; until it comes, tries are spaced out but not counted.
+            retryAt = mach_absolute_time() + Self.hostTicks(Self.firstRetryDelay)
         case .failure(let error):
             startFailed(error)
         case .success(let (engine, players)):
@@ -526,14 +533,18 @@ final class AudioOutput {
     /// True when the default output is the Mac's own speaker: a built-in
     /// device whose output data source, where it reports one, is the speaker
     /// ('ispk') rather than the headphone jack.
-    static func defaultOutputIsBuiltInSpeaker() -> Bool {
+    static func defaultOutputIsBuiltInSpeaker() -> Bool { builtInSpeakerIfDefault() != nil }
+
+    /// The default output, if it is the built-in speaker. One read of the
+    /// default, so the answer and the device can't come from different outputs.
+    private static func builtInSpeakerIfDefault() -> AudioDeviceID? {
         guard let device = defaultOutputDevice(),
               uint32Property(device, kAudioDevicePropertyTransportType) == kAudioDeviceTransportTypeBuiltIn
-        else { return false }
+        else { return nil }
         let speakerSource: UInt32 = 0x6973_706B  // 'ispk'
         guard let source = uint32Property(device, kAudioDevicePropertyDataSource, scope: kAudioObjectPropertyScopeOutput)
-        else { return true }
-        return source == speakerSource
+        else { return device }
+        return source == speakerSource ? device : nil
     }
 
     static func describeDefaultOutput() -> String {
