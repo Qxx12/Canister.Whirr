@@ -2,18 +2,11 @@ import Foundation
 
 /// A drive the user can pick: a voice, and the size that decides where it usually sits.
 struct Drive {
-    enum FormFactor: String {
-        case fiveQuarter = "5.25-inch"
-        case threeHalf = "3.5-inch"
-        case twoHalf = "2.5-inch"
+    enum FormFactor {
+        case fiveQuarter, threeHalf, twoHalf
 
         /// Where a drive of this size usually sits, when no mounting is picked.
         var usualMount: Mount { self == .twoHalf ? .laptop : .bare }
-
-        /// Whether a real drive of this size went in `mount`. Any pairing
-        /// plays; this only says when one is make-believe. A 2.5-inch drive
-        /// fits a tower on an adapter bracket; nothing bigger fits a laptop.
-        func fits(_ mount: Mount) -> Bool { self == .twoHalf || mount != .laptop }
     }
 
     let id: String
