@@ -136,15 +136,19 @@ final class AudioOutput {
         player.scheduleBuffer(buffer, at: when, options: .interrupts, completionHandler: nil)
     }
 
-    /// Stops the engine now (used when muting).
+    /// Stops the engine now and lets go of it (used when muting). The next
+    /// sound builds a new one: after `engine.stop()` the player nodes still
+    /// report `isPlaying` but stay silent when the engine starts again, so a
+    /// stopped engine can't simply be restarted.
     func stop() {
         generation += 1
         retry?.cancel()
         idleTimer?.cancel()
         idleTimer = nil
-        if let engine, engine.isRunning {
-            engine.stop()
-            log("audio: stopped")
+        if let engine {
+            let wasRunning = engine.isRunning
+            teardown()
+            if wasRunning { log("audio: stopped") }
         }
     }
 
