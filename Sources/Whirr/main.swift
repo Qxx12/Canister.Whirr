@@ -165,7 +165,6 @@ func demo(_ name: String?) {
     haptics.enabled = config.haptics
     haptics.strength = config.hapticStrength
     print("Playing \(config.selectedDrive.name) (\(config.selectedMount.description)) on \(AudioOutput.describeDefaultOutput())…")
-    printFitHint(config)
     if config.haptics {
         print("Haptics on: rest a finger on the trackpad (\(Haptics.describeTrackpads())).")
     }
@@ -246,24 +245,12 @@ func showOrSetDrive(_ name: String?) {
     // A picked mounting stays picked; with none, the new drive goes to its usual home.
     let config = updateConfig { $0.drive = drive.id }
     print("Drive: \(config.driveSummary)")
-    printFitHint(config)
-}
-
-/// Notes a pairing no real computer had (a 3.5-inch drive in a laptop). It still plays.
-func printFitHint(_ config: Config) {
-    let drive = config.selectedDrive, mount = config.selectedMount
-    guard !drive.formFactor.fits(mount) else { return }
-    print("(A \(drive.formFactor.rawValue) drive never fit \(mount.description), but this is how it would sound.)")
 }
 
 func showOrSetMount(_ name: String?) {
     let options = Mount.allCases.map(\.rawValue).joined(separator: ", ")
     guard let name else {
-        let config = Config.load()
-        let picked = config.mount.flatMap(Mount.init(rawValue:)) != nil
-        let source = picked ? "picked" : "where \(config.selectedDrive.name) usually sits"
-        print("Mount: \(config.selectedMount.description) (\(source); can be: \(options), or default)")
-        printFitHint(config)
+        print("Mount: \(Config.load().selectedMount.description)")
         return
     }
     let key = name.lowercased()
@@ -275,7 +262,6 @@ func showOrSetMount(_ name: String?) {
     guard let mount = Mount(rawValue: key) else { fail("mount takes one of: \(options), or default") }
     let config = updateConfig { $0.mount = mount.rawValue }
     print("Mount: \(config.selectedMount.description)")
-    printFitHint(config)
 }
 
 // MARK: - Dispatch
