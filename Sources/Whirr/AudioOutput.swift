@@ -145,10 +145,14 @@ final class AudioOutput {
         retry?.cancel()
         idleTimer?.cancel()
         idleTimer = nil
-        if let engine {
-            let wasRunning = engine.isRunning
+        guard let engine else { return }
+        if engine.isRunning {
             teardown()
-            if wasRunning { log("audio: stopped") }
+            log("audio: stopped")
+        } else {
+            // Paused while idle: nothing to silence, so its stop, which may
+            // wait on a stalled device, runs off this queue.
+            teardown(on: retryQueue)
         }
     }
 
