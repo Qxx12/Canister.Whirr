@@ -16,6 +16,11 @@ import os
 /// When the output device changes (AirPods connect, headphones plugged in)
 /// the engine is rebuilt the next time a sound plays.
 ///
+/// Only a pause keeps the player nodes alive. After any stop, `engine.stop()`
+/// or one the engine makes by itself on a configuration change, they still
+/// report `isPlaying` but stay silent when the engine starts again, so every
+/// one is played again then.
+///
 /// Whirr plays only while the built-in speaker is the default output. On any
 /// other output it stays silent and keeps no engine open on that device.
 ///
@@ -41,6 +46,9 @@ final class AudioOutput {
     private var speakerSelected = AudioOutput.defaultOutputIsBuiltInSpeaker()
     private var startedAt: UInt64 = 0
     private var builtAt: UInt64 = 0
+    /// True while the engine is paused by `idle()` and hasn't stopped since,
+    /// so its players carry on when it starts again (see the type's doc).
+    private var pausedWhileIdle = false
     /// Bumped by `stop()`, so sounds deferred before a mute don't play after it.
     private var generation = 0
     private var configObserver: NSObjectProtocol?
@@ -171,8 +179,12 @@ final class AudioOutput {
         guard let engine else { return false }
         if engine.isRunning { return true }
 
+        // Stopped some other way than idle(), for example by a configuration
+        // change the observer in adopt() let through, or while a retry settled.
+        let replay = !pausedWhileIdle
+        pausedWhileIdle = false
         do {
-            let status = try Self.start(engine, players, bufferFrames: bufferFrames)
+            let status = try Self.start(engine, players, bufferFrames: bufferFrames, replay: replay)
             if status != noErr { log("audio: could not set buffer size (\(status))") }
         } catch {
             startFailed(error)
@@ -220,9 +232,11 @@ final class AudioOutput {
 
     /// Starts the engine and its players. Returns the status of the buffer
     /// size request; the engine plays even if that was refused. `checkpoint`
-    /// runs before each call that can block, and throws to give up.
+    /// runs before each call that can block, and throws to give up. With
+    /// `replay`, players that report `isPlaying` are stopped and played again,
+    /// because the engine stopped since they last played (see the type's doc).
     private static func start(_ engine: AVAudioEngine, _ players: [AVAudioPlayerNode], bufferFrames: UInt32,
-                              checkpoint: () throws -> Void = {}) throws -> OSStatus
+                              replay: Bool, checkpoint: () throws -> Void = {}) throws -> OSStatus
     {
         let status = applyBufferSize(engine, frames: bufferFrames)
         try checkpoint()
@@ -231,8 +245,9 @@ final class AudioOutput {
         guard engine.isRunning else { throw StartError.stoppedAfterStart }
         // Not play(): on a device that runs no IO cycle it raises an
         // Objective-C exception, which Swift can't catch. This throws instead.
-        for player in players where !player.isPlaying {
+        for player in players where replay || !player.isPlaying {
             try checkpoint()
+            if player.isPlaying { player.stop() }
             try player.playAudio()
         }
         return status
@@ -310,11 +325,14 @@ final class AudioOutput {
     private static func startSettling(_ engine: AVAudioEngine, _ players: [AVAudioPlayerNode], bufferFrames: UInt32,
                                       checkpoint: () throws -> Void) throws
     {
+        // The engine is new, so its players have never played; after a go
+        // that stopped, those it played are silent until played again.
+        var replay = false
         for goesLeft in (0..<3).reversed() {
             var started = false
             let began = mach_absolute_time()
             do {
-                _ = try start(engine, players, bufferFrames: bufferFrames) {
+                _ = try start(engine, players, bufferFrames: bufferFrames, replay: replay) {
                     try checkpoint()
                     if engine.isRunning { started = true }
                 }
@@ -326,6 +344,7 @@ final class AudioOutput {
                 if case StartError.stoppedAfterStart = error { settling = true }
                 let quick = mach_absolute_time() - began < hostTicks(1)
                 guard settling, quick, goesLeft > 0 else { throw error }
+                replay = true
                 Thread.sleep(forTimeInterval: 0.05)
             }
         }
@@ -357,7 +376,7 @@ final class AudioOutput {
             startedAt = builtAt
             // It may have stopped again while settling. Its players did start,
             // so it isn't a failure, but not a recovery either until
-            // `ensureRunning` has restarted it.
+            // `ensureRunning` has restarted it, and played its players again.
             if engine.isRunning { recovered() }
             armIdleTimer()
         }
@@ -399,6 +418,8 @@ final class AudioOutput {
         ) { [weak self, weak engine] _ in
             self?.queue.async {
                 guard let self, let engine, engine === self.engine else { return }
+                // Whether or not it is rebuilt, a paused engine has stopped.
+                self.pausedWhileIdle = false
                 // A device switch rebuilds the engine straight away (see the
                 // HAL listener); the new engine often reports a configuration
                 // change while it settles. Rebuilding again would cut off
@@ -413,6 +434,7 @@ final class AudioOutput {
         self.players = players
         builtAt = mach_absolute_time()
         needsRebuild = false
+        pausedWhileIdle = false
         nextVoice = 0
     }
 
@@ -432,6 +454,7 @@ final class AudioOutput {
         players = []
         engine = nil
         needsRebuild = true
+        pausedWhileIdle = false
     }
 
     private func armIdleTimer() {
@@ -456,6 +479,7 @@ final class AudioOutput {
             // Not logged: this happens every few seconds in normal use and
             // would grow the agent's log without bound.
             engine.pause()
+            pausedWhileIdle = true
         }
     }
 
