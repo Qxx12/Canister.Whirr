@@ -2,6 +2,7 @@ import AVFoundation
 import AudioToolbox
 import CoreAudio
 import Foundation
+import os
 
 /// Low-latency playback of short pre-rendered buffers.
 ///
@@ -17,6 +18,12 @@ import Foundation
 ///
 /// Whirr plays only while the built-in speaker is the default output. On any
 /// other output it stays silent and keeps no engine open on that device.
+///
+/// A device can also accept a start and then never run an IO cycle (seen when
+/// the output came back from AirPods). `AVAudioPlayerNode` waits 5 seconds for
+/// one before giving up, so a failed start isn't repeated on the caller's
+/// queue: while starts keep failing, sounds are dropped and new engines are
+/// tried in the background, at growing intervals, until one plays.
 ///
 /// All methods must be called on the queue passed to `init`.
 final class AudioOutput {
@@ -39,6 +46,25 @@ final class AudioOutput {
     private var configObserver: NSObjectProtocol?
     private var idleTimer: DispatchSourceTimer?
     private var deviceListener: AudioObjectPropertyListenerBlock?
+
+    // Recovery after a failed start (see `startFailed`).
+    /// Replaced when a retry on it hangs (see `retryTimedOut`).
+    private var retryQueue = AudioOutput.makeRetryQueue()
+    /// Failed starts in a row; 0 while audio works.
+    private var failedStarts = 0
+    private var failingSince = Date()
+    private var retryDelay = AudioOutput.firstRetryDelay
+    private var retryAt: UInt64 = 0
+    /// The retry under way. Cancelled when it must not be used any more (mute, device change).
+    private var retry: Retry?
+    /// Retries given up on whose queue is still blocked.
+    private var hungRetries = 0
+
+    private static let firstRetryDelay: TimeInterval = 0.5
+    private static let maxRetryDelay: TimeInterval = 60
+    /// Longer than the stop, start and play a retry may wait for, at up to
+    /// about 5 seconds each, so only a call that never returns takes this long.
+    private static let retryTimeout: TimeInterval = 20
 
     /// IO buffer size requested from the output device: 256 frames is about
     /// 5 ms at 48 kHz. Smaller buffers cost more CPU wake-ups; larger ones
@@ -79,6 +105,7 @@ final class AudioOutput {
             var address = Self.defaultOutputAddress
             AudioObjectRemovePropertyListenerBlock(AudioObjectID(kAudioObjectSystemObject), &address, queue, block)
         }
+        retry?.cancel()
         teardown()
     }
 
@@ -112,6 +139,7 @@ final class AudioOutput {
     /// Stops the engine now (used when muting).
     func stop() {
         generation += 1
+        retry?.cancel()
         idleTimer?.cancel()
         idleTimer = nil
         if let engine, engine.isRunning {
@@ -123,42 +151,249 @@ final class AudioOutput {
     // MARK: - Engine lifecycle
 
     private func ensureRunning() -> Bool {
+        // A start that fails can block for seconds, so retries run elsewhere.
+        // Except a retry's engine that stopped since: that one starts below.
+        if failedStarts > 0, engine == nil || needsRebuild {
+            retryIfDue()
+            return false
+        }
         if needsRebuild {
             teardown()
-            build()
+            do {
+                let (engine, players) = try Self.makeEngine(format: format, voices: voiceCount, gain: mixerGain)
+                adopt(engine, players)
+                log("audio: engine ready on \(Self.describeDefaultOutput())")
+            } catch {
+                startFailed(error)
+                return false
+            }
         }
         guard let engine else { return false }
         if engine.isRunning { return true }
 
-        applyBufferSize(engine)
         do {
-            try engine.start()
+            let status = try Self.start(engine, players, bufferFrames: bufferFrames)
+            if status != noErr { log("audio: could not set buffer size (\(status))") }
         } catch {
-            log("audio: engine failed to start: \(error.localizedDescription)")
-            needsRebuild = true
+            startFailed(error)
             return false
         }
-        // start() can succeed while the engine stops again straight away.
-        guard engine.isRunning else {
-            log("audio: engine stopped right after starting; will rebuild")
-            needsRebuild = true
-            return false
-        }
-        for player in players where !player.isPlaying { player.play() }
         startedAt = mach_absolute_time()
+        if failedStarts > 0 { recovered() }
         return true
     }
 
-    private func build() {
+    private var mixerGain: Float { volume * Float(Self.fullScaleGain) }
+
+    private enum StartError: LocalizedError {
+        case stoppedAfterStart, cancelled, hung, notSpeaker
+        case deviceRefused(OSStatus)
+
+        var errorDescription: String? {
+            switch self {
+            case .stoppedAfterStart: "engine stopped right after starting"
+            case .cancelled: "cancelled"
+            case .hung: "the start never finished"
+            case .notSpeaker: "the default output is not the built-in speaker"
+            case .deviceRefused(let status): "could not select the speaker (\(status))"
+            }
+        }
+    }
+
+    /// Static, like `start`, so retries can run off the queue without touching
+    /// state. With a `device`, the engine stays on it and doesn't follow the
+    /// default output.
+    private static func makeEngine(format: AVAudioFormat, voices: Int, gain: Float, device: AudioDeviceID? = nil) throws
+        -> (AVAudioEngine, [AVAudioPlayerNode])
+    {
         let engine = AVAudioEngine()
-        players = (0..<voiceCount).map { _ in AVAudioPlayerNode() }
+        if let device { try pin(engine, to: device) }
+        let players = (0..<voices).map { _ in AVAudioPlayerNode() }
         for player in players {
             engine.attach(player)
-            engine.connect(player, to: engine.mainMixerNode, format: format)
+            try engine.connectNode(player, to: engine.mainMixerNode, format: format)
         }
-        engine.mainMixerNode.outputVolume = volume * Float(Self.fullScaleGain)
+        engine.mainMixerNode.outputVolume = gain
         engine.prepare()
+        return (engine, players)
+    }
 
+    /// Starts the engine and its players. Returns the status of the buffer
+    /// size request; the engine plays even if that was refused. `checkpoint`
+    /// runs before each call that can block, and throws to give up.
+    private static func start(_ engine: AVAudioEngine, _ players: [AVAudioPlayerNode], bufferFrames: UInt32,
+                              checkpoint: () throws -> Void = {}) throws -> OSStatus
+    {
+        let status = applyBufferSize(engine, frames: bufferFrames)
+        try checkpoint()
+        try engine.start()
+        // start() can succeed while the engine stops again straight away.
+        guard engine.isRunning else { throw StartError.stoppedAfterStart }
+        // Not play(): on a device that runs no IO cycle it raises an
+        // Objective-C exception, which Swift can't catch. This throws instead.
+        for player in players where !player.isPlaying {
+            try checkpoint()
+            try player.playAudio()
+        }
+        return status
+    }
+
+    // MARK: - Recovery
+
+    /// Drops the engine and schedules the next try. Only the first failure in
+    /// a row is logged, so a long outage doesn't fill the agent's log.
+    private func startFailed(_ error: Error) {
+        if failedStarts == 0 {
+            failingSince = Date()
+            log("audio: engine failed to start: \(Self.describe(error)); retrying in the background")
+        }
+        failedStarts += 1
+        // Stopping may wait on the same stalled device, so it isn't done here.
+        teardown(on: retryQueue)
+        idleTimer?.cancel()
+        idleTimer = nil
+        // Each hung retry holds a thread, so the more there are, the rarer the tries.
+        let wait = max(retryDelay, Double(hungRetries) * Self.maxRetryDelay)
+        retryAt = mach_absolute_time() + Self.hostTicks(wait)
+        retryDelay = min(retryDelay * 2, Self.maxRetryDelay)
+    }
+
+    /// One try in the background. Cancelling it takes effect between its
+    /// calls; it can't interrupt one that is blocked.
+    private final class Retry {
+        private let cancelled = OSAllocatedUnfairLock(initialState: false)
+
+        var isCancelled: Bool { cancelled.withLock { $0 } }
+        func cancel() { cancelled.withLock { $0 = true } }
+        func checkCancelled() throws { if isCancelled { throw StartError.cancelled } }
+    }
+
+    private static func makeRetryQueue() -> DispatchQueue {
+        DispatchQueue(label: "whirr.audio.retry", qos: .utility)
+    }
+
+    /// Tries a new engine in the background if the last try was long enough
+    /// ago. Called when there's a sound to play, so an idle disk never opens
+    /// the device.
+    private func retryIfDue() {
+        guard retry == nil, mach_absolute_time() >= retryAt else { return }
+        if engine != nil { teardown(on: retryQueue) }
+
+        let retry = Retry()
+        self.retry = retry
+        let (format, voices, gain, frames) = (format, voiceCount, mixerGain, bufferFrames)
+        retryQueue.async { [weak self] in
+            let result = Result {
+                try retry.checkCancelled()
+                // The output may have changed without its notification having
+                // arrived yet, so the try is tied to the speaker itself, never
+                // the default. Asked here, not on `queue`: CoreAudio may be
+                // what hung, and this queue has a deadline.
+                guard let speaker = Self.builtInSpeakerIfDefault() else { throw StartError.notSpeaker }
+                let (engine, players) = try Self.makeEngine(format: format, voices: voices, gain: gain, device: speaker)
+                do {
+                    try Self.startSettling(engine, players, bufferFrames: frames, checkpoint: retry.checkCancelled)
+                    try retry.checkCancelled()
+                } catch {
+                    engine.stop()
+                    throw error
+                }
+                return (engine, players)
+            }
+            self?.queue.async { self?.retryFinished(retry, result) }
+        }
+        queue.asyncAfter(deadline: .now() + Self.retryTimeout) { [weak self] in self?.retryTimedOut(retry) }
+    }
+
+    /// `start`, with a few more goes if the engine stops while it starts: a
+    /// new one often does as it settles on a device, and then starts fine.
+    private static func startSettling(_ engine: AVAudioEngine, _ players: [AVAudioPlayerNode], bufferFrames: UInt32,
+                                      checkpoint: () throws -> Void) throws
+    {
+        for goesLeft in (0..<3).reversed() {
+            var started = false
+            let began = mach_absolute_time()
+            do {
+                _ = try start(engine, players, bufferFrames: bufferFrames) {
+                    try checkpoint()
+                    if engine.isRunning { started = true }
+                }
+                return
+            } catch let error {
+                // A device that refuses the start or runs no IO cycle won't
+                // settle, and each go at one that stalls blocks for seconds.
+                var settling = started && !engine.isRunning
+                if case StartError.stoppedAfterStart = error { settling = true }
+                let quick = mach_absolute_time() - began < hostTicks(1)
+                guard settling, quick, goesLeft > 0 else { throw error }
+                Thread.sleep(forTimeInterval: 0.05)
+            }
+        }
+    }
+
+    private func retryFinished(_ retry: Retry, _ result: Result<(AVAudioEngine, [AVAudioPlayerNode]), Error>) {
+        guard retry === self.retry else {
+            // Given up on by `retryTimedOut`, and cancelled, but it did return.
+            hungRetries -= 1
+            if case .success(let (engine, _)) = result { Self.makeRetryQueue().async { engine.stop() } }
+            return
+        }
+        self.retry = nil
+        guard !retry.isCancelled else {
+            // Muted or on another device since: says nothing about the output
+            // as it is now, so don't use it or count it.
+            if case .success(let (engine, _)) = result { retryQueue.async { engine.stop() } }
+            return
+        }
+        switch result {
+        case .failure(StartError.notSpeaker):
+            // Not a failure of the speaker. The output-change notice is on its
+            // way; until it comes, tries are spaced out but not counted.
+            retryAt = mach_absolute_time() + Self.hostTicks(Self.firstRetryDelay)
+        case .failure(let error):
+            startFailed(error)
+        case .success(let (engine, players)):
+            adopt(engine, players)
+            startedAt = builtAt
+            // It may have stopped again while settling. Its players did start,
+            // so it isn't a failure, but not a recovery either until
+            // `ensureRunning` has restarted it.
+            if engine.isRunning { recovered() }
+            armIdleTimer()
+        }
+    }
+
+    /// Gives up on a retry that is still not back, so a call that never
+    /// returns doesn't end recovery. Its queue stays blocked, and with it a
+    /// thread, so later tries get a new queue and come further apart.
+    private func retryTimedOut(_ retry: Retry) {
+        guard retry === self.retry else { return }
+        let wasCancelled = retry.isCancelled
+        retry.cancel()
+        self.retry = nil
+        retryQueue = Self.makeRetryQueue()
+        hungRetries += 1
+        if hungRetries == 1 { log("audio: a start has hung; giving up on it") }
+        if !wasCancelled { startFailed(StartError.hung) }
+    }
+
+    private func recovered() {
+        log("audio: working again on \(Self.describeDefaultOutput()) after \(failedStarts) failed "
+            + "\(failedStarts == 1 ? "start" : "starts") in \(Int(Date().timeIntervalSince(failingSince))) s")
+        failedStarts = 0
+        retryDelay = Self.firstRetryDelay
+    }
+
+    /// AVFAudio puts the useful text under "Reason"; the standard description
+    /// is only a code.
+    private static func describe(_ error: Error) -> String {
+        let text = (error as NSError).userInfo["Reason"] as? String ?? error.localizedDescription
+        return text.hasSuffix(".") ? String(text.dropLast()) : text
+    }
+
+    /// Takes a new engine into use.
+    private func adopt(_ engine: AVAudioEngine, _ players: [AVAudioPlayerNode]) {
+        engine.mainMixerNode.outputVolume = mixerGain
         configObserver = NotificationCenter.default.addObserver(
             forName: .AVAudioEngineConfigurationChange, object: engine, queue: nil
         ) { [weak self, weak engine] _ in
@@ -175,23 +410,28 @@ final class AudioOutput {
             }
         }
         self.engine = engine
+        self.players = players
         builtAt = mach_absolute_time()
         needsRebuild = false
         nextVoice = 0
-        log("audio: engine ready on \(Self.describeDefaultOutput())")
     }
 
-    private func teardown() {
+    /// Lets go of the engine, stopping it on `other` if given.
+    private func teardown(on other: DispatchQueue? = nil) {
         if let observer = configObserver {
             NotificationCenter.default.removeObserver(observer)
             configObserver = nil
         }
         if let engine {
-            engine.stop()
-            for player in players { engine.detach(player) }
+            let stop = { [players] in
+                engine.stop()
+                for player in players { engine.detach(player) }
+            }
+            if let other { other.async(execute: stop) } else { stop() }
         }
         players = []
         engine = nil
+        needsRebuild = true
     }
 
     private func armIdleTimer() {
@@ -219,14 +459,23 @@ final class AudioOutput {
         }
     }
 
-    private func applyBufferSize(_ engine: AVAudioEngine) {
-        guard let unit = engine.outputNode.audioUnit else { return }
-        var frames = bufferFrames
+    private static func pin(_ engine: AVAudioEngine, to device: AudioDeviceID) throws {
+        guard let unit = engine.outputNode.audioUnit else { throw StartError.deviceRefused(kAudioUnitErr_Uninitialized) }
+        var device = device
         let status = AudioUnitSetProperty(
+            unit, kAudioOutputUnitProperty_CurrentDevice, kAudioUnitScope_Global, 0,
+            &device, UInt32(MemoryLayout<AudioDeviceID>.size)
+        )
+        guard status == noErr else { throw StartError.deviceRefused(status) }
+    }
+
+    private static func applyBufferSize(_ engine: AVAudioEngine, frames: UInt32) -> OSStatus {
+        guard let unit = engine.outputNode.audioUnit else { return noErr }
+        var frames = frames
+        return AudioUnitSetProperty(
             unit, kAudioDevicePropertyBufferFrameSize, kAudioUnitScope_Global, 0,
             &frames, UInt32(MemoryLayout<UInt32>.size)
         )
-        if status != noErr { log("audio: could not set buffer size (\(status))") }
     }
 
     // MARK: - Output device
@@ -242,6 +491,10 @@ final class AudioOutput {
             guard let self else { return }
             self.log("audio: default output changed to \(Self.describeDefaultOutput())")
             self.needsRebuild = true
+            // Another output deserves a try at once, if starts were failing.
+            self.retry?.cancel()
+            self.retryDelay = Self.firstRetryDelay
+            self.retryAt = 0
             self.speakerSelected = Self.defaultOutputIsBuiltInSpeaker()
             if self.speakerSelected {
                 // Rebuild now if sound is playing, so the next click isn't lost.
@@ -280,14 +533,18 @@ final class AudioOutput {
     /// True when the default output is the Mac's own speaker: a built-in
     /// device whose output data source, where it reports one, is the speaker
     /// ('ispk') rather than the headphone jack.
-    static func defaultOutputIsBuiltInSpeaker() -> Bool {
+    static func defaultOutputIsBuiltInSpeaker() -> Bool { builtInSpeakerIfDefault() != nil }
+
+    /// The default output, if it is the built-in speaker. One read of the
+    /// default, so the answer and the device can't come from different outputs.
+    private static func builtInSpeakerIfDefault() -> AudioDeviceID? {
         guard let device = defaultOutputDevice(),
               uint32Property(device, kAudioDevicePropertyTransportType) == kAudioDeviceTransportTypeBuiltIn
-        else { return false }
+        else { return nil }
         let speakerSource: UInt32 = 0x6973_706B  // 'ispk'
         guard let source = uint32Property(device, kAudioDevicePropertyDataSource, scope: kAudioObjectPropertyScopeOutput)
-        else { return true }
-        return source == speakerSource
+        else { return device }
+        return source == speakerSource ? device : nil
     }
 
     static func describeDefaultOutput() -> String {
