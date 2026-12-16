@@ -50,7 +50,8 @@ struct Sonifier {
         /// Requests that would start more than this far in the future are
         /// dropped, so saturation sounds like a steady grind, not a lagging queue.
         var maxBacklog: TimeInterval = 0.12
-        /// Quiet time after which the next request is a fresh, accented long seek.
+        /// Quiet time after which the next request is a fresh, accented long
+        /// seek, unless a stream resumes (see `streamResume`).
         var idleGap: TimeInterval = 0.15
         /// A streaming burst that follows another within this long picks up
         /// where the head left off instead of jumping: an app writing a file
@@ -59,7 +60,8 @@ struct Sonifier {
         /// chunk, then writes it, moves the head between source and target.
         var streamResume: TimeInterval = 1
         /// Random spread of the gap between track-switch ticks (±), so a
-        /// stream purrs instead of buzzing at a fixed pitch.
+        /// stream purrs instead of buzzing at a fixed pitch. Ticks never come
+        /// closer than one revolution.
         var switchJitter: Double = 0.2
     }
 
@@ -132,6 +134,8 @@ struct Sonifier {
             demand *= exp(-dt / 0.5)
             intensity *= exp(-dt / 0.3)
             if ops > 0, Double.random(in: 0..<1, using: &rng) < t.ambientChance * sensitivity {
+                // The tick moves the head, so a stream can't carry on in place.
+                lastStreaming = -.infinity
                 return place(distances: [shortMove()], gainOffset: -4, bytesPerOp: bytes / ops, sequential: false)
             }
             return []
@@ -270,7 +274,8 @@ struct Sonifier {
                 : .random(in: 0..<preset.revolution, using: &rng)
             var busy = preset.seekTime(d) + rotation + transfer
             if d == 0 && sequential {
-                busy *= 1 + .random(in: -tuning.switchJitter...tuning.switchJitter, using: &rng)
+                let jitter = Double.random(in: -tuning.switchJitter...tuning.switchJitter, using: &rng)
+                busy = max(busy * (1 + jitter), preset.revolution)
             }
             headFree = start + busy
 
