@@ -123,7 +123,8 @@ final class Haptics {
     /// Hums along with a seek of `gain` (linear) that will be heard `delay` seconds from now.
     func play(gain: Float, delay: TimeInterval = 0) {
         guard enabled, gain > 0 else { return }
-        // SoundBank.level runs from -16 dB (track switch) to 0 dB (full stroke).
+        // -16 dB and below hum the softest (track switches play at -24 dB),
+        // 0 dB (a full-stroke seek) the strongest.
         let level = 20 * log10(Double(gain))
         let loudness = min(max((level + 16) / 16, 0), 1)
         let amplitude = humAmplitude * strength * (quietScale + (loudScale - quietScale) * loudness)

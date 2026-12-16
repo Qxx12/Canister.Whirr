@@ -70,7 +70,9 @@ Settings live in `~/Library/Application Support/Whirr/config.json`; logs in
   model (mostly short moves, sometimes a long jump), and the head serves them spaced by
   real seek times plus a wait for the platter to come round. A burst starts with an
   accented long seek; busy moments become sweeps of soft short seeks; the ceiling is the
-  drive's mechanical limit (about 80 seeks a second at 7200 rpm). Small background blips
+  drive's mechanical limit (about 80 seeks a second at 7200 rpm). A long write or read
+  streams: a faint purr of track-switch ticks with an odd seek, and a file written in
+  chunks carries on where it left off instead of seeking anew. Small background blips
   give an occasional ambient tick.
 - **Sound (struck resonances):** each seek is a gesture: a strike when the arm starts, a
   softer one when the current reverses mid-seek, one when it stops, then small settle

@@ -50,8 +50,19 @@ struct Sonifier {
         /// Requests that would start more than this far in the future are
         /// dropped, so saturation sounds like a steady grind, not a lagging queue.
         var maxBacklog: TimeInterval = 0.12
-        /// Quiet time after which the next request is a fresh, accented long seek.
+        /// Quiet time after which the next request is a fresh, accented long
+        /// seek, unless a stream resumes (see `streamResume`).
         var idleGap: TimeInterval = 0.15
+        /// A streaming burst that follows another within this long picks up
+        /// where the head left off instead of jumping: an app writing a file
+        /// in chunks appends to the same place, it doesn't seek each chunk.
+        /// Only a burst in the same direction carries on: a copy that reads a
+        /// chunk, then writes it, moves the head between source and target.
+        var streamResume: TimeInterval = 1
+        /// Random spread of the gap between track-switch ticks (±), so a
+        /// stream purrs instead of buzzing at a fixed pitch. Ticks never come
+        /// closer than one revolution.
+        var switchJitter: Double = 0.2
     }
 
     var tuning = Tuning()
@@ -76,6 +87,8 @@ struct Sonifier {
     private var headFree = 0.0
     private var lastOnset = -1.0
     private var lastActive = -1.0
+    private var lastStreaming = -Double.infinity
+    private var streamWrites = false
     private var sweepUp = true
     private var demand = 0.0
     private var rng = SystemRandomNumberGenerator()
@@ -121,6 +134,8 @@ struct Sonifier {
             demand *= exp(-dt / 0.5)
             intensity *= exp(-dt / 0.3)
             if ops > 0, Double.random(in: 0..<1, using: &rng) < t.ambientChance * sensitivity {
+                // The tick moves the head, so a stream can't carry on in place.
+                lastStreaming = -.infinity
                 return place(distances: [shortMove()], gainOffset: -4, bytesPerOp: bytes / ops, sequential: false)
             }
             return []
@@ -135,7 +150,7 @@ struct Sonifier {
         switch bytesPerOp {
         case ..<(32 * 1024): seekShare = 0.9; sequential = false        // random small I/O
         case ..<(256 * 1024): seekShare = 0.45; sequential = false      // mixed
-        default: seekShare = 0.06; sequential = true                     // streaming
+        default: seekShare = 0.02; sequential = true                     // streaming
         }
 
         // 3. Demand: seeks per second, compressing SSD-scale op counts into
@@ -146,8 +161,14 @@ struct Sonifier {
         demand += rate * dt
 
         var distances: [Double] = []
-        let freshBurst = clock - lastActive > t.idleGap + dt
+        let writes = delta.writeBytes >= delta.readBytes
+        let resumesStream = sequential && writes == streamWrites
+            && clock - lastStreaming <= t.streamResume + dt
+        streamWrites = writes
+        let freshBurst = clock - lastActive > t.idleGap + dt && !resumesStream
         lastActive = clock
+        // Scattered work in between takes the head away from the stream.
+        lastStreaming = sequential ? clock : -.infinity
         if freshBurst {
             // The first seek of a burst jumps somewhere new and plays at once.
             distances.append(longJump())
@@ -167,8 +188,10 @@ struct Sonifier {
             distances.append(contentsOf: Array(repeating: 0, count: whole))
         }
 
-        // 5. Elevator: a busy poll is served as one sweep plus a return.
-        if distances.count >= 4 {
+        // 5. Elevator: a busy poll of scattered requests is served as one
+        //    sweep plus a return. A stream has no queue to sort: its ticks
+        //    and rare seeks play in order, without a return seek each poll.
+        if distances.count >= 4 && !sequential {
             distances = elevator(distances, keepFirst: freshBurst)
         }
         return place(distances: distances, gainOffset: 0, bytesPerOp: bytesPerOp, sequential: sequential,
@@ -183,6 +206,7 @@ struct Sonifier {
         demand = 0
         headFree = clock
         lastActive = -1
+        lastStreaming = -.infinity
     }
 
     // MARK: - Head movement
@@ -248,7 +272,17 @@ struct Sonifier {
             let rotation = sequential
                 ? preset.revolution - .random(in: 0...0.001, using: &rng)
                 : .random(in: 0..<preset.revolution, using: &rng)
-            headFree = start + preset.seekTime(d) + rotation + transfer
+            var busy = preset.seekTime(d) + rotation + transfer
+            if d == 0 && sequential {
+                // Draw only from the part of the spread that keeps the next
+                // tick a revolution away, so no gaps pile up at that floor.
+                let spread = abs(tuning.switchJitter)
+                let lowest = max(-spread, preset.revolution / busy - 1)
+                busy = lowest < spread
+                    ? busy * (1 + .random(in: lowest...spread, using: &rng))
+                    : max(busy, preset.revolution)
+            }
+            headFree = start + busy
 
             if d == 0 && !sequential { continue }  // silent rotation wait
             lastOnset = start

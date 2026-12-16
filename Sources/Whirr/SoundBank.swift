@@ -308,9 +308,11 @@ final class SoundBank {
 
     /// Playback level for a seek of distance `d`: longer seeks are louder,
     /// spanning 8 dB from the shortest to a full stroke (0 dB). A track
-    /// switch (d = 0) is much quieter.
+    /// switch (d = 0) only sounds during a streaming transfer, where it
+    /// repeats dozens of times a second, so it sits far below any seek: a
+    /// purr under the accents, not a buzz over them.
     static func level(distance d: Double) -> Double {
-        d <= 0 ? -16 : -8 + 8 * d.squareRoot()
+        d <= 0 ? -24 : -8 + 8 * d.squareRoot()
     }
 
     // MARK: - Synthesis
