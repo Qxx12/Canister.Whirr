@@ -274,8 +274,13 @@ struct Sonifier {
                 : .random(in: 0..<preset.revolution, using: &rng)
             var busy = preset.seekTime(d) + rotation + transfer
             if d == 0 && sequential {
-                let jitter = Double.random(in: -tuning.switchJitter...tuning.switchJitter, using: &rng)
-                busy = max(busy * (1 + jitter), preset.revolution)
+                // Draw only from the part of the spread that keeps the next
+                // tick a revolution away, so no gaps pile up at that floor.
+                let spread = abs(tuning.switchJitter)
+                let lowest = max(-spread, preset.revolution / busy - 1)
+                busy = lowest < spread
+                    ? busy * (1 + .random(in: lowest...spread, using: &rng))
+                    : max(busy, preset.revolution)
             }
             headFree = start + busy
 
