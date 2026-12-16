@@ -55,6 +55,8 @@ struct Sonifier {
         /// A streaming burst that follows another within this long picks up
         /// where the head left off instead of jumping: an app writing a file
         /// in chunks appends to the same place, it doesn't seek each chunk.
+        /// Only a burst in the same direction carries on: a copy that reads a
+        /// chunk, then writes it, moves the head between source and target.
         var streamResume: TimeInterval = 1
         /// Random spread of the gap between track-switch ticks (±), so a
         /// stream purrs instead of buzzing at a fixed pitch.
@@ -84,6 +86,7 @@ struct Sonifier {
     private var lastOnset = -1.0
     private var lastActive = -1.0
     private var lastStreaming = -Double.infinity
+    private var streamWrites = false
     private var sweepUp = true
     private var demand = 0.0
     private var rng = SystemRandomNumberGenerator()
@@ -154,7 +157,10 @@ struct Sonifier {
         demand += rate * dt
 
         var distances: [Double] = []
-        let resumesStream = sequential && clock - lastStreaming <= t.streamResume + dt
+        let writes = delta.writeBytes >= delta.readBytes
+        let resumesStream = sequential && writes == streamWrites
+            && clock - lastStreaming <= t.streamResume + dt
+        streamWrites = writes
         let freshBurst = clock - lastActive > t.idleGap + dt && !resumesStream
         lastActive = clock
         // Scattered work in between takes the head away from the stream.
